@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "e2b-code-mode": {
+      "type": "http",
+      "url": "http://127.0.0.1:3000/mcp",
+      "headers": {
+        "Authorization": "Bearer ${E2B_API_KEY}"
+      }
+    }
+  }
+}
