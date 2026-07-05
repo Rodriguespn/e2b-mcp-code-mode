@@ -27,13 +27,6 @@ export interface OperationInfo {
 }
 type Paths = Record<string, Partial<Record<(typeof HTTP_METHODS)[number], OperationInfo>>>;
 
-export interface ProcessedSpec {
-  /** The slimmed spec as a JSON string, ready to embed in the search sandbox. */
-  json: string;
-  /** Product names (top-level path segments) for the tool description. */
-  products: string[];
-}
-
 /** TypeScript shape of the `spec` object the search sandbox receives. */
 export const SPEC_TYPES = `
 interface OperationInfo {
@@ -85,10 +78,10 @@ function slimOperation(op: Record<string, unknown>): OperationInfo {
   };
 }
 
-function processSpec(raw: Record<string, unknown>): ProcessedSpec {
+/** Slim the raw spec to `{ paths }` with `$ref`s resolved, as a JSON string. */
+function processSpec(raw: Record<string, unknown>): string {
   const rawPaths = (raw.paths ?? {}) as Record<string, Record<string, unknown>>;
   const paths: Paths = {};
-  const products = new Set<string>();
 
   for (const [path, item] of Object.entries(rawPaths)) {
     const methods: Paths[string] = {};
@@ -100,26 +93,26 @@ function processSpec(raw: Record<string, unknown>): ProcessedSpec {
         );
       }
     }
-    if (Object.keys(methods).length === 0) continue;
-    paths[path] = methods;
-    const segment = path.split("/").find((s) => s && !s.startsWith("{"));
-    if (segment) products.add(segment);
+    if (Object.keys(methods).length > 0) paths[path] = methods;
   }
 
-  return { json: JSON.stringify({ paths }), products: [...products].sort() };
+  return JSON.stringify({ paths });
 }
 
-let cache: { at: number; spec: ProcessedSpec } | undefined;
+let cache: { at: number; json: string } | undefined;
 
-/** Fetch, process, and cache the e2b OpenAPI spec (TTL-refreshed). */
-export async function getSpec(): Promise<ProcessedSpec> {
-  if (cache && Date.now() - cache.at < TTL_MS) return cache.spec;
+/**
+ * Fetch, process, and cache the e2b OpenAPI spec (TTL-refreshed). Returns the
+ * slimmed spec as a JSON string, ready to embed in the search sandbox.
+ */
+export async function getSpec(): Promise<string> {
+  if (cache && Date.now() - cache.at < TTL_MS) return cache.json;
 
   const res = await fetch(specUrl(), { signal: AbortSignal.timeout(15_000) });
   if (!res.ok) throw new Error(`Failed to fetch e2b OpenAPI spec: HTTP ${res.status}`);
   const raw = parseYaml(await res.text()) as Record<string, unknown>;
 
-  const spec = processSpec(raw);
-  cache = { at: Date.now(), spec };
-  return spec;
+  const json = processSpec(raw);
+  cache = { at: Date.now(), json };
+  return json;
 }

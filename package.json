@@ -1,7 +1,7 @@
 {
   "name": "e2b-mcp-code-mode",
   "version": "0.1.0",
-  "description": "Code-mode MCP server for e2b: agents write JavaScript that runs inside an e2b sandbox and drives the e2b SDK",
+  "description": "Code-mode MCP server for e2b: agents write JavaScript that runs inside an e2b sandbox and drives the e2b REST API",
   "type": "module",
   "bin": {
     "e2b-mcp-code-mode": "dist/index.js"

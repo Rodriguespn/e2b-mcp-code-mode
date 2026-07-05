@@ -110,33 +110,48 @@ ${invoke(code)}
 `;
 }
 
+// Endpoints that mint or reveal credentials, or are admin-only — blocked in
+// both execute tools. Matched ANYWHERE in the path so nested spellings like
+// /admin/teams/{id}/api-keys are covered, not just the top-level routes.
+export const BLOCKED_PATH = /(^|\/)(api-keys|access-tokens|teams|admin)(\/|$)/;
+
+/**
+ * Normalize a request path to a fixpoint — percent-decode, re-resolve
+ * dot-segments, collapse slashes, lowercase — so encoded spellings (`%61pi-keys`,
+ * `/x%2F..%2Fteams`, `//access-tokens`, `/TEAMS`) can't slip past BLOCKED_PATH.
+ * Exported for unit testing; also injected into the api runner via `.toString()`.
+ */
+export function normalizePath(path: string): string {
+  let p = path.split("?")[0];
+  for (let i = 0; i < 3; i++) {
+    let d = p;
+    try {
+      d = decodeURIComponent(d);
+    } catch {
+      /* keep as-is */
+    }
+    d = "/" + d.replace(/^\/+/, "").replace(/\/{2,}/g, "/");
+    try {
+      d = new URL("http://x" + d).pathname;
+    } catch {
+      /* keep as-is */
+    }
+    if (d === p) break;
+    p = d;
+  }
+  return p.toLowerCase();
+}
+
 function buildApiRunner(code: string, readOnly: boolean, resultPath: string): string {
-  // `api.request()` — a thin fetch client over the e2b REST API. It enforces
-  // read-only mode and blocks credential/admin endpoints (which no agent
-  // workflow needs and which would escalate beyond the caller's key). The
-  // segments are matched ANYWHERE in the path so nested spellings like
-  // /admin/teams/{id}/api-keys are covered, not just the top-level routes.
+  // The credential/admin guard is single-sourced from the TS above and injected
+  // here so it's identical to what the unit tests exercise.
   return `'use strict'
 const fs = require('fs')
 const READ_ONLY = ${readOnly}
 const TOKEN = process.env.E2B_API_KEY
 const _calls = []
-const _blocked = /(^|\\/)(api-keys|access-tokens|teams|admin)(\\/|$)/
-
-// Normalize a path to a fixpoint (percent-decode, re-resolve dot-segments,
-// collapse slashes, lowercase) so encoded spellings can't slip past the block.
-function _normalize(path) {
-  let p = path.split('?')[0]
-  for (let i = 0; i < 3; i++) {
-    let d = p
-    try { d = decodeURIComponent(d) } catch {}
-    d = '/' + d.replace(/^\\/+/, '').replace(/\\/{2,}/g, '/')
-    try { d = new URL('http://x' + d).pathname } catch {}
-    if (d === p) break
-    p = d
-  }
-  return p.toLowerCase()
-}
+const _blocked = ${BLOCKED_PATH.toString()}
+const _normalize = ${normalizePath.toString()}
 
 async function request(options) {
   const { method = 'GET', path, query, body, contentType, rawBody } = options || {}
@@ -254,7 +269,7 @@ export interface ExecuteOutcome {
 
 /** Run read-only JS against the OpenAPI `spec` object, with no network access. */
 export async function runSearch(code: string, apiKey: string): Promise<SearchOutcome> {
-  const { json } = await getSpec();
+  const specJson = await getSpec();
   const runId = randomUUID();
   const started = performance.now();
   const resultPath = `/tmp/result-${runId}.json`;
@@ -265,7 +280,7 @@ export async function runSearch(code: string, apiKey: string): Promise<SearchOut
     allowInternetAccess: false, // search never needs the network
   });
   try {
-    await sandbox.files.write(runnerPath, buildSearchRunner(code, json, resultPath));
+    await sandbox.files.write(runnerPath, buildSearchRunner(code, specJson, resultPath));
     const run = await runNode(sandbox, runnerPath, runId, SEARCH_TIMEOUT_MS);
     const payload = await readPayload(sandbox, resultPath);
     log.info({ runId, ok: payload.ok, ms: Math.round(performance.now() - started) }, "search: completed");

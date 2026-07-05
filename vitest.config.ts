@@ -27,10 +27,11 @@ export default defineConfig({
     // Silence request/lifecycle logs during tests (override by exporting
     // LOG_LEVEL before running vitest).
     env: { LOG_LEVEL: process.env.LOG_LEVEL ?? "silent", ...loadEnvFile(resolve(__dirname, ".env")) },
-    // Generous: host-sandbox cold start includes an npm install of the SDK,
-    // and the nested-sandbox test boots a second sandbox on top.
+    // Generous: each live test cold-starts a fresh e2b sandbox.
     testTimeout: 240_000,
     hookTimeout: 60_000,
-    fileParallelism: false, // live tests share the host sandbox pool
+    // Live tests each spin up real sandboxes; run serially to bound the number
+    // of concurrent sandboxes (and stay clear of rate limits).
+    fileParallelism: false,
   },
 });
