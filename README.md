@@ -82,8 +82,8 @@ MCP client ──HTTP (stateless JSON)──▶ express /mcp ──▶ McpServer
 
 - **Transport** — stateless JSON: a fresh `McpServer` + transport per `POST /mcp` (`sessionIdGenerator: undefined`, `enableJsonResponse: true` — no sessions, no SSE), so the server holds no protocol state and scales horizontally; `GET`/`DELETE /mcp` return 405.
 - **Per call** — a fresh e2b sandbox, killed in `finally`. No SDK is installed inside it, so there's nothing to amortize with a warm pool.
-- **search sandbox** — all egress denied; the slimmed OpenAPI spec is embedded as `spec` for the agent's read-only code to query.
-- **api sandbox** (`execute_read`/`execute_write`) — egress limited to `api.e2b.dev`; the caller's key is injected as `E2B_API_KEY` and used by `api.request()`. `execute_read` runs it GET-only; `execute_write` allows every method.
+- **`search` sandbox** — all egress denied; the slimmed OpenAPI spec is embedded as `spec` for the agent's read-only code to query.
+- **`execute_*` sandbox** — egress limited to `api.e2b.dev`; the caller's key is injected as `E2B_API_KEY` and used by `api.request()`. The read/write split is enforced in the client: `execute_read` throws on any non-GET *before* the fetch (annotated read-only), while `execute_write` allows every method (destructive).
 - **Runner** — agent code is written to a file and run with `node` (never `eval`); output returns via a result file. The code sits on its own lines in the invoke scaffold, so a trailing `// comment` can't swallow the closing tokens.
 
 The source is small and layered by responsibility:
@@ -97,19 +97,15 @@ The source is small and layered by responsibility:
 | `src/spec.ts` | Fetches, `$ref`-resolves, slims, and caches the e2b OpenAPI spec for `search`. |
 | `src/log.ts` | pino logger + credential redaction. |
 
----
+### Security notes
 
-## Security model
-
-Agent code is untrusted but runs inside an **e2b Firecracker microVM** and authenticates with the caller's *own* e2b key — so by design it can use that key against the e2b API. Within that model the server enforces:
+Agent code is untrusted but runs inside an e2b Firecracker microVM and authenticates with the caller's *own* e2b key — so by design it can use that key against the e2b API. Beyond the sandbox isolation, per-tool egress, and read/write split above:
 
 - **Untrusted-data boundary** — all execute output (`result`/`stdout`/`stderr`) may embed API content (logs, metadata), so it's wrapped in a `<untrusted-data-{uuid}>…</>` envelope (error path too), with the model told not to follow instructions inside. Truncation happens before wrapping, so a size cap can't sever the closing tag.
-- **Read/write split** — `execute_read` throws on any non-GET *before* the fetch (real enforcement, not prompt guidance); annotations are honest (`readOnlyHint` vs `destructiveHint`).
 - **Credential/admin block** — paths containing `api-keys`, `access-tokens`, `teams`, or `admin` (incl. `/admin/teams/{id}/api-keys`) are refused. The path is first normalized to a fixpoint (percent-decode, re-resolve dot-segments, collapse slashes, lowercase), so encoded spellings (`/%61pi-keys`, `//access-tokens`, `/x%2F..%2Fteams`, `/TEAMS`) still match; it only over-blocks.
-- **Egress** — api sandbox → `api.e2b.dev` only; search sandbox → nothing. (e2b domain filtering is SNI/Host-based on 443/80.)
 - **HTTP hardening** — bearer token required on `/mcp` (`401` + `WWW-Authenticate` otherwise); loopback binds get DNS-rebinding protection (Host/Origin allowlist, incl. `[::1]`); 1 MB body cap.
 - **Output caps** — bounded inside the sandbox before reaching the server: runner result cap (400k chars), `head -c` reads (500k file / 20k per stream), final server truncate (100k result / 10k logs).
-- **Divergence from Cloudflare** — it keeps the token out of the isolate via an outbound-fetch proxy; e2b has no such hook, so `E2B_API_KEY` lives in the sandbox env (agent code can read it). Safety rests on isolation + egress (the key only reaches `api.e2b.dev`), not token secrecy.
+- **Token location (vs Cloudflare)** — Cloudflare keeps the token out of the isolate via an outbound-fetch proxy; e2b has no such hook, so `E2B_API_KEY` lives in the sandbox env (agent code can read it). Safety rests on isolation + egress — the key only reaches `api.e2b.dev` — not token secrecy.
 
 ---
 
