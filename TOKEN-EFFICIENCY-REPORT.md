@@ -137,7 +137,7 @@ credential guard already governs that path, and `calledEndpoints` reports it.
 ### Reproduce
 
 ```bash
-npm run build
+pnpm build
 echo "E2B_API_KEY=e2b_..." > .env
 PORT=3000 node dist/index.js &            # start server
 export E2B_API_KEY=e2b_...

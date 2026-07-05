@@ -7,7 +7,7 @@
  * template definition and prints the exact commands to run.
  *
  * Usage:
- *   npm run template            # writes e2b.Dockerfile + prints CLI commands
+ *   pnpm template               # writes e2b.Dockerfile + prints CLI commands
  *
  * Deriving from a current e2bdev/base keeps the template compatible with
  * secured access (the SDK default since v2) — older public templates like
@@ -44,7 +44,7 @@ RUN mkdir -p /home/user/node_modules \\
 writeFileSync(DOCKERFILE, dockerfile);
 console.log(`✓ Wrote ${DOCKERFILE}\n`);
 console.log("Now build the template with the e2b CLI:\n");
-console.log("  npm i -g @e2b/cli");
+console.log("  pnpm add -g @e2b/cli");
 console.log("  export E2B_API_KEY=e2b_...   # or: e2b auth login");
 console.log(`  e2b template build -n ${TEMPLATE_NAME} -d ${DOCKERFILE}\n`);
 console.log("When the build finishes, point the server at it via .env:\n");

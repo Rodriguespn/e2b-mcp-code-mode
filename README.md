@@ -1,18 +1,8 @@
 # e2b MCP Code Mode
 
-A [Model Context Protocol](https://modelcontextprotocol.io) server that gives an
-agent **two tools instead of dozens** for driving [e2b](https://e2b.dev): the
-agent writes JavaScript, and that JavaScript runs **inside an e2b sandbox** with
-the e2b SDK available — so the agent composes whole workflows (create sandboxes,
-run commands, move files, manage templates) in a single call rather than
-round-tripping one typed tool per API operation.
+A [Model Context Protocol](https://modelcontextprotocol.io) server that gives an agent **two tools instead of dozens** for driving [e2b](https://e2b.dev): the agent writes JavaScript, and that JavaScript runs **inside an e2b sandbox** with the e2b SDK available — so the agent composes whole workflows (create sandboxes, run commands, move files, manage templates) in a single call rather than round-tripping one typed tool per API operation.
 
-This is the **[Code Mode](https://developers.cloudflare.com/agents/tools/codemode/)**
-pattern: LLMs are better at writing code that calls an API than at emitting a
-long series of individual tool calls, and keeping intermediate data inside the
-sandbox keeps it out of the model's context. Here the twist is that the sandbox
-we execute in is *itself* an e2b sandbox — e2b is both the tool being driven and
-the execution substrate.
+This is the **[Code Mode](https://developers.cloudflare.com/agents/tools/codemode/)** pattern: LLMs are better at writing code that calls an API than at emitting a long series of individual tool calls, and keeping intermediate data inside the  sandbox keeps it out of the model's context. Here the twist is that the sandbox we execute in is *itself* an e2b sandbox — e2b is both the tool being driven and the execution substrate.
 
 ---
 
@@ -21,33 +11,31 @@ the execution substrate.
 ### 1. Prerequisites
 
 - Node.js ≥ 20.12
+- [pnpm](https://pnpm.io) (the project uses pnpm; `corepack enable` provides it)
 - An e2b API key — get one at <https://e2b.dev/dashboard?tab=keys>
 
 ### 2. Install and build
 
 ```bash
-npm install
-npm run build
+pnpm install
+pnpm build
 ```
 
 ### 3. Run the server
 
 ```bash
 # Development (no build step):
-npm run dev
+pnpm dev
 
-# Production (after `npm run build`):
-npm start
+# Production (after `pnpm build`):
+pnpm start
 ```
 
-The server starts a **stateless streamable-HTTP** MCP endpoint on
-`http://127.0.0.1:3000/mcp`. It does **not** need an API key of its own — each
-request carries the caller's e2b key as a bearer token.
+The server starts a **stateless streamable-HTTP** MCP endpoint on `http://127.0.0.1:3000/mcp`. It does **not** need an API key of its own — each request carries the caller's e2b key as a bearer token.
 
 ### 4. Connect an MCP client
 
-The key travels as `Authorization: Bearer <e2b-key>`. Example `.mcp.json`
-(this repo ships one):
+The key travels as `Authorization: Bearer <e2b-key>`. Example `.mcp.json` (this repo ships one):
 
 ```json
 {
@@ -61,8 +49,7 @@ The key travels as `Authorization: Bearer <e2b-key>`. Example `.mcp.json`
 }
 ```
 
-Put your key in `.env` (copy `.env.example`) so `${E2B_API_KEY}` expands and the
-test suite can run its live tests:
+Put your key in `.env` (copy `.env.example`) so `${E2B_API_KEY}` expands and the test suite can run its live tests:
 
 ```bash
 cp .env.example .env
@@ -83,8 +70,7 @@ try {
 }
 ```
 
-You get back `{ "node": "v20.9.0" }` — produced by code the agent wrote, run in a
-sandbox, driving a *second* sandbox.
+You get back `{ "node": "v20.9.0" }` — produced by code the agent wrote, run in a sandbox, driving a *second* sandbox.
 
 ---
 
@@ -92,13 +78,9 @@ sandbox, driving a *second* sandbox.
 
 | Tool | Purpose | In scope inside your code |
 | --- | --- | --- |
-| `e2b_search_sdk` | Explore the e2b SDK's TypeScript API by writing JS against its `.d.ts`. Network-isolated. | `dts` (the SDK declaration file as a string) |
-| `e2b_execute_code` | Run JS that drives the e2b SDK. | `Sandbox`, `e2b` (full module), `require`, Node built-ins, `E2B_API_KEY` env |
+| `e2b_search_sdk` | Explore the e2b SDK's TypeScript API by writing JS against its `.d.ts`. Network-isolated. | `dts` (the SDK declaration file as a string) | | `e2b_execute_code` | Run JS that drives the e2b SDK. | `Sandbox`, `e2b` (full module), `require`, Node built-ins, `E2B_API_KEY` env |
 
-Both take a single `code` string and must `return` a JSON-serializable value.
-`console.log` output comes back separately as `stdout`. Use `e2b_search_sdk`
-first when unsure of a method or option name — it reads the exact SDK version
-`e2b_execute_code` runs against.
+Both take a single `code` string and must `return` a JSON-serializable value. `console.log` output comes back separately as `stdout`. Use `e2b_search_sdk` first when unsure of a method or option name — it reads the exact SDK version `e2b_execute_code` runs against.
 
 ---
 
@@ -116,12 +98,10 @@ All optional except the caller's bearer token.
 
 ### Faster cold starts (optional custom template)
 
-On first use per key, the server `npm install`s the e2b SDK into a reused "host"
-sandbox (~10–15 s once). To skip it, bake a template with Node + the SDK
-preinstalled:
+On first use per key, the server `npm install`s the e2b SDK into a reused "host" sandbox (~10–15 s once). To skip it, bake a template with Node + the SDK preinstalled:
 
 ```bash
-npm run template   # writes e2b.Dockerfile and prints the CLI commands
+pnpm template   # writes e2b.Dockerfile and prints the CLI commands
 ```
 
 Then set `E2B_TEMPLATE=e2b-code-mode-host`.
@@ -131,13 +111,11 @@ Then set `E2B_TEMPLATE=e2b-code-mode-host`.
 ## Testing
 
 ```bash
-npm test
+pnpm test
 ```
 
-- **Protocol + HTTP tests** (`test/server.test.ts`, `test/http.test.ts`) need no
-  API key — they link an in-memory client/server and drive the express app.
-- **Live tests** (`test/live.test.ts`) run only when `E2B_API_KEY` is set; they
-  exercise real sandboxes end to end.
+- **Protocol + HTTP tests** (`test/server.test.ts`, `test/http.test.ts`) need no API key — they link an in-memory client/server and drive the express app.
+- **Live tests** (`test/live.test.ts`) run only when `E2B_API_KEY` is set; they exercise real sandboxes end to end.
 
 ---
 

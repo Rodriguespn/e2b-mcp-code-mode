@@ -1,22 +1,15 @@
 # Implementation notes
 
-A Code Mode MCP server for e2b. This document covers the architecture, the
-security model, and the e2b-specific gotchas that shaped the code. For usage,
-see [README.md](./README.md).
+A Code Mode MCP server for e2b. This document covers the architecture, the security model, and the e2b-specific gotchas that shaped the code. For usage, see [README.md](./README.md).
 
 ## What "Code Mode" buys us here
 
-The [Cloudflare Code Mode](https://developers.cloudflare.com/agents/tools/codemode/)
-observation: LLMs are better at writing code against an API than at emitting a
-long chain of individual tool calls, and a single script can compose dependent
-calls, loop, filter, and branch — keeping intermediate data out of the model's
-context. Instead of exposing one MCP tool per e2b endpoint, we expose **two**:
+The [Cloudflare Code Mode](https://developers.cloudflare.com/agents/tools/codemode/) observation: LLMs are better at writing code against an API than at emitting a long chain of individual tool calls, and a single script can compose dependent calls, loop, filter, and branch — keeping intermediate data out of the model's context. Instead of exposing one MCP tool per e2b endpoint, we expose **two**:
 
 - `e2b_search_sdk` — discover the API by writing JS against the SDK's `.d.ts`.
 - `e2b_execute_code` — drive the SDK by writing JS.
 
-The recursive twist: the sandbox we execute agent code in is itself an e2b
-sandbox. e2b is simultaneously the API being driven and the isolation substrate.
+The recursive twist: the sandbox we execute agent code in is itself an e2b sandbox. e2b is simultaneously the API being driven and the isolation substrate.
 
 ## Architecture
 
@@ -45,37 +38,20 @@ MCP client ──HTTP (stateless JSON)──▶ express /mcp ──▶ McpServer
 
 ### Transport: stateless streamable HTTP
 
-Per the MCP builder guidance, remote servers should prefer **streamable HTTP in
-stateless JSON mode**: `sessionIdGenerator: undefined` (no sessions),
-`enableJsonResponse: true` (plain JSON, no SSE). Every `POST /mcp` gets a fresh
-`McpServer` + transport pair, so the server holds no protocol state and scales
-horizontally. `GET`/`DELETE /mcp` return 405.
+Per the MCP builder guidance, remote servers should prefer **streamable HTTP in stateless JSON mode**: `sessionIdGenerator: undefined` (no sessions), `enableJsonResponse: true` (plain JSON, no SSE). Every `POST /mcp` gets a fresh `McpServer` + transport pair, so the server holds no protocol state and scales horizontally. `GET`/`DELETE /mcp` return 405.
 
-The host sandbox pool (below) is a per-process **performance cache**, not
-protocol state — a request landing on a cold process just pays one sandbox cold
-start.
+The host sandbox pool (below) is a per-process **performance cache**, not protocol state — a request landing on a cold process just pays one sandbox cold start 
 
 ### Two kinds of sandbox
 
-- **search sandbox** (`runSearch`): created per call, **all egress denied**
-  (`allowInternetAccess: false`). It only reads the SDK's bundled `.d.ts`, so it
-  never needs the network. Killed in `finally`.
-- **host sandbox** (`runExecute`): a **reused** sandbox with the `e2b` package
-  installed and `E2B_API_KEY` in its environment. Agent code runs here and
-  drives *nested* sandboxes. Pooled **per API key** and refreshed on each call;
-  it self-expires after an idle window.
+- **search sandbox** (`runSearch`): created per call, **all egress denied** (`allowInternetAccess: false`). It only reads the SDK's bundled `.d.ts`, so it never needs the network. Killed in `finally`.
+- **host sandbox** (`runExecute`): a **reused** sandbox with the `e2b` package installed and `E2B_API_KEY` in its environment. Agent code runs here and drives *nested* sandboxes. Pooled **per API key** and refreshed on each call; it self-expires after an idle window.
 
-Reuse amortizes the one-time `npm install` of the SDK across calls. Concurrent
-calls sharing a host use per-call unique file paths (`runner-<uuid>.mjs`,
-`/tmp/result-<uuid>.json`), and the pool caches the *promise* (not the sandbox)
-so concurrent first-hits never race two creations.
+Reuse amortizes the one-time `npm install` of the SDK across calls. Concurrent calls sharing a host use per-call unique file paths (`runner-<uuid>.mjs`, `/tmp/result-<uuid>.json`), and the pool caches the *promise* (not the sandbox) so concurrent first-hits never race two creations.
 
 ## Security model
 
-The threat model is explicit: **agent code is untrusted, but it runs inside an
-e2b Firecracker microVM — a hard isolation boundary — and it authenticates with
-the caller's own e2b API key.** So two things are *by design*, not
-vulnerabilities:
+The threat model is explicit: **agent code is untrusted, but it runs inside an e2b Firecracker microVM — a hard isolation boundary — and it authenticates with the caller's own e2b API key.** So two things are *by design*, not vulnerabilities:
 
 1. Agent code can see the caller's key (same trust domain — the caller supplied it).
 2. Agent code can do anything that key authorizes against the e2b API.
@@ -84,84 +60,38 @@ Within that model, the server still enforces several boundaries:
 
 ### 1. Untrusted-data boundary on all execute output
 
-Everything an execute call returns — `result`, `stdout`, `stderr` — may embed
-content produced inside sandboxes (command output, fetched pages, file contents,
-user-set sandbox metadata). All of it is wrapped in a
-`<untrusted-data-{uuid}>…</untrusted-data-{uuid}>` envelope with a
-server-generated per-call UUID, so sandbox output can't forge or escape the
-fence, and the model is instructed not to follow instructions inside it. The
-**error path is wrapped too** — a crashing runner's stderr is just as
-attacker-influenced as a result — and truncation happens *before* wrapping so a
-size cap can never sever the closing tag. `structuredContent` is deliberately
-omitted: it would hand clients the sandbox-derived fields outside the boundary.
+Everything an execute call returns — `result`, `stdout`, `stderr` — may embed content produced inside sandboxes (command output, fetched pages, file contents, user-set sandbox metadata). All of it is wrapped in a `<untrusted-data-{uuid}>…</untrusted-data-{uuid}>` envelope with a server-generated per-call UUID, so sandbox output can't forge or escape the fence, and the model is instructed not to follow instructions inside it. The **error path is wrapped too** — a crashing runner's stderr is just as attacker-influenced as a result — and truncation happens *before* wrapping so a size cap can never sever the closing tag. `structuredContent` is deliberately omitted: it would hand clients the sandbox-derived fields outside the boundary.
 
 ### 2. Prompt-injection-prone / credential e2b endpoints are guarded
 
 The e2b Management API (`api.e2b.dev`) was scanned for two risk classes:
 
-- **Credential-minting/revealing endpoints** — `POST /api-keys` (mints a durable
-  API key), `POST /access-tokens` (mints a personal access token), `GET /teams`
-  (returns team API keys). These would let agent code escalate *beyond* the
-  scope of the key it was given, so a `fetch` guard **blocks** them before the
-  request leaves the sandbox, returning a clear error.
-- **Free-text / user-generated content endpoints** — sandbox logs
-  (`/sandboxes/{id}/logs`), build logs, sandbox/template metadata, snapshot
-  names. These are legitimate to read but are prompt-injection vectors, which is
-  exactly what the untrusted-data boundary (#1) neutralizes: any content they
-  return reaches the model already fenced.
+- **Credential-minting/revealing endpoints** — `POST /api-keys` (mints a durable API key), `POST /access-tokens` (mints a personal access token), `GET /teams` (returns team API keys). These would let agent code escalate *beyond* the scope of the key it was given, so a `fetch` guard **blocks** them before the request leaves the sandbox, returning a clear error.
+- **Free-text / user-generated content endpoints** — sandbox logs (`/sandboxes/{id}/logs`), build logs, sandbox/template metadata, snapshot names. These are legitimate to read but are prompt-injection vectors, which is exactly what the untrusted-data boundary (#1) neutralizes: any content they return reaches the model already fenced.
 
-The guard is a `globalThis.fetch` patch loaded as a module **before** the SDK
-(ESM binds its fetch reference at eval time). It normalizes to a fixpoint —
-percent-decode, re-resolve dot-segments, collapse slashes, lowercase, strip a
-trailing FQDN dot — so encoded spellings like `/%61pi-keys`, `/TEAMS`,
-`//access-tokens`, `api.e2b.dev.`, and encoded-slash smuggling
-(`/x%2F..%2Fteams`) all resolve to the canonical path and match. It is
-**best-effort defense-in-depth**: raw sockets or undici-direct calls could
-bypass it, and the hard boundary remains the API key's own scope. The guard also
-records other direct `fetch` calls to `api.e2b.dev` and reports them as
-`calledEndpoints`.
+The guard is a `globalThis.fetch` patch loaded as a module **before** the SDK (ESM binds its fetch reference at eval time). It normalizes to a fixpoint — percent-decode, re-resolve dot-segments, collapse slashes, lowercase, strip a trailing FQDN dot — so encoded spellings like `/%61pi-keys`, `/TEAMS`, `//access-tokens`, `api.e2b.dev.`, and encoded-slash smuggling (`/x%2F..%2Fteams`) all resolve to the canonical path and match. It is **best-effort defense-in-depth**: raw sockets or undici-direct calls could bypass it, and the hard boundary remains the API key's own scope. The guard also records other direct `fetch` calls to `api.e2b.dev` and reports them as `calledEndpoints`.
 
 ### 3. Egress restriction on the host sandbox
 
-The host sandbox denies all egress except an allowlist: `api.e2b.dev` (control
-plane), `*.e2b.dev` / `*.e2b.app` (per-sandbox `envd` endpoints for driving
-nested sandboxes), and `registry.npmjs.org` (the one-time SDK install). This is
-defense-in-depth, **not** an exfiltration boundary — nested sandboxes created by
-agent code get their own default-open egress, so data *can* leave through them.
-(e2b domain filtering is SNI/Host-based on 443/80; other ports fall back to
-CIDR.)
+The host sandbox denies all egress except an allowlist: `api.e2b.dev` (control plane), `*.e2b.dev` / `*.e2b.app` (per-sandbox `envd` endpoints for driving nested sandboxes), and `registry.npmjs.org` (the one-time SDK install). This is defense-in-depth, **not** an exfiltration boundary — nested sandboxes created by agent code get their own default-open egress, so data *can* leave through them. (e2b domain filtering is SNI/Host-based on 443/80; other ports fall back to CIDR.)
 
 ### 4. HTTP hardening
 
-- **Bearer token required.** No fallback to a server-side key for HTTP callers —
-  an unauthenticated reachable `/mcp` would be RCE billed to the operator. A
-  missing/`non-Bearer` header gets `401` + `WWW-Authenticate`.
-- **DNS-rebinding protection.** When bound to loopback, express middleware
-  validates the `Host` header against an allowlist (incl. `[::1]`) and rejects
-  mismatched `Origin`s (absent Origin passes, for non-browser clients). Behind a
-  reverse proxy (non-loopback bind), the proxy is expected to pin Host.
-  *(Implemented in middleware because the Node `StreamableHTTPServerTransport`
-  doesn't honor the `allowedHosts` option — only the web-standard variant does.)*
+- **Bearer token required.** No fallback to a server-side key for HTTP callers — an unauthenticated reachable `/mcp` would be RCE billed to the operator. A missing/`non-Bearer` header gets `401` + `WWW-Authenticate`.
+- **DNS-rebinding protection.** When bound to loopback, express middleware validates the `Host` header against an allowlist (incl. `[::1]`) and rejects mismatched `Origin`s (absent Origin passes, for non-browser clients). Behind a reverse proxy (non-loopback bind), the proxy is expected to pin Host. *(Implemented in middleware because the Node `StreamableHTTPServerTransport` doesn't honor the `allowedHosts` option — only the web-standard variant does.)*
 - **Body limit** of 1 MB on `/mcp`.
 
 ### 5. Output size caps (server-memory DoS)
 
-Agent code could `return` or print gigabytes. Every channel is capped **at the
-source, inside the sandbox**, before it crosses into the server process:
+Agent code could `return` or print gigabytes. Every channel is capped **at the source, inside the sandbox**, before it crosses into the server process:
 
-- The runner truncates its own serialized result (`finish()`, 400k chars) and
-  degrades gracefully on non-serializable / oversized / write-failure cases.
-- The server reads the result file and stdout/stderr through `head -c`
-  (500k / 20k bytes), so `head` truncates inside the sandbox and `commands.run`
-  only ever receives already-bounded bytes.
-- A final server-side `truncate()` (100k result / 10k logs) bounds what reaches
-  the model.
+- The runner truncates its own serialized result (`finish()`, 400k chars) and degrades gracefully on non-serializable / oversized / write-failure cases.
+- The server reads the result file and stdout/stderr through `head -c` (500k / 20k bytes), so `head` truncates inside the sandbox and `commands.run` only ever receives already-bounded bytes.
+- A final server-side `truncate()` (100k result / 10k logs) bounds what reaches the model.
 
 ## e2b gotchas encoded in the design
 
-These come from the SDK's real behavior (and the sibling project's
-[friction log](../mcp-code-mode/FRICTION-LOG-vercel-to-e2b.md)); each cost real
-debugging time and is worth knowing before touching this code:
+These come from the SDK's real behavior (and the sibling project's [friction log](../mcp-code-mode/FRICTION-LOG-vercel-to-e2b.md)); each cost real debugging time and is worth knowing before touching this code:
 
 1. **The e2b SDK's CJS entry crashes under `require()` on the sandbox's Node.**
    The package's `main` is a CJS bundle that `require()`s the ESM-only `chalk`;
@@ -216,11 +146,4 @@ debugging time and is worth knowing before touching this code:
 
 ## Review process
 
-The implementation was hardened over three adversarial review rounds (security,
-e2b-SDK correctness, and MCP conformance lenses). Findings fixed include: the
-untrusted-data boundary escaping on the error path; the missing HTTP auth gate
-and DNS-rebinding protection; the per-key host-pool recreate race; runner
-breakage on trailing-comment code; unbounded output reads; and several
-credential-guard normalization bypasses (percent-encoding, case, trailing dot,
-encoded-slash dot-segment smuggling). The loop ran until no CRITICAL/MAJOR
-findings remained.
+The implementation was hardened over three adversarial review rounds (security, e2b-SDK correctness, and MCP conformance lenses). Findings fixed include: the untrusted-data boundary escaping on the error path; the missing HTTP auth gate and DNS-rebinding protection; the per-key host-pool recreate race; runner breakage on trailing-comment code; unbounded output reads; and several credential-guard normalization bypasses (percent-encoding, case, trailing dot, encoded-slash dot-segment smuggling). The loop ran until no CRITICAL/MAJOR findings remained.

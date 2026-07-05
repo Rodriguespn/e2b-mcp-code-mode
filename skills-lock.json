@@ -1,6 +1,11 @@
 {
   "version": 1,
   "skills": {
+    "e2b-docs": {
+      "source": "/Users/pedrorodrigues/mcp-code-mode",
+      "sourceType": "local",
+      "computedHash": "502a012ed1e858139c07c137489c6fd1118bf9f7b29d8091269bc2d46babf457"
+    },
     "mcp-builder": {
       "source": "anthropics/skills",
       "sourceType": "github",
