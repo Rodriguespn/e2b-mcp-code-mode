@@ -1,8 +1,12 @@
 # e2b MCP Code Mode
 
-A [Model Context Protocol](https://modelcontextprotocol.io) server that gives an agent **three tools instead of dozens** for driving the [e2b](https://e2b.dev) REST API. Rather than exposing one typed tool per endpoint, the agent writes a short JavaScript function; that function runs **inside an e2b sandbox** and calls the **e2b** API through a thin `api.request()` HTTP client — so it can loop, filter, and chain calls in a single round-trip.
+A [Model Context Protocol](https://modelcontextprotocol.io) server that gives an agent **three tools instead of dozens** for driving the [e2b](https://e2b.dev) REST API. The agent writes a short JavaScript function that runs **inside an e2b sandbox** and calls the API through a thin `api.request()` client — looping, filtering, and chaining calls in one round-trip.
 
-This is the **[Code Mode](https://blog.cloudflare.com/code-mode-mcp/)** pattern (from Cloudflare): LLMs are better at writing code that calls an API than at emitting a long series of individual tool calls, and keeping the intermediate data inside the sandbox keeps it out of the model's context. The agent first discovers endpoints by querying the e2b OpenAPI spec (the `search` tool), then calls them — split into `execute_read` (GET only) and `execute_write` (state-changing) so reads can be marked read-only.
+This applies Cloudflare's **[Code Mode](https://blog.cloudflare.com/code-mode-mcp/)** pattern to e2b:
+
+- LLMs write API-calling code more reliably than long chains of individual tool calls.
+- Intermediate data stays in the sandbox, out of the model's context.
+- The agent discovers endpoints with `search` (the OpenAPI spec), then calls them with `execute_read`/`execute_write`.
 
 ---
 
@@ -76,14 +80,11 @@ MCP client ──HTTP (stateless JSON)──▶ express /mcp ──▶ McpServer
                                            `api.request()` client)
 ```
 
-Every `POST /mcp` gets a fresh `McpServer` + transport pair in **stateless JSON mode** (`sessionIdGenerator: undefined`, `enableJsonResponse: true` — no sessions, no SSE), so the server holds no protocol state and scales horizontally; `GET`/`DELETE /mcp` return 405.
-
-Each tool call spins up its own e2b sandbox and kills it in `finally` — there's no SDK to `npm install`, so there's nothing to amortize with a warm pool. There are two sandbox shapes:
-
-- **search** — all egress denied. The slimmed OpenAPI spec is embedded as a `spec` object and the agent's read-only code queries it; no network needed.
-- **api** (`execute_read`/`execute_write`) — egress restricted to `api.e2b.dev`, the only host the client talks to. The caller's key is injected as `E2B_API_KEY` and used by `api.request()`. `execute_read` runs the client GET-only; `execute_write` allows every method.
-
-Both bake the agent's code into a fresh runner file (`sandbox.files.write`), run `node runner.cjs`, and read a result file back — never `eval`. The code is placed on its own lines inside the invoke scaffold, so a trailing `// comment` can't swallow the closing tokens.
+- **Transport** — stateless JSON: a fresh `McpServer` + transport per `POST /mcp` (`sessionIdGenerator: undefined`, `enableJsonResponse: true` — no sessions, no SSE), so the server holds no protocol state and scales horizontally; `GET`/`DELETE /mcp` return 405.
+- **Per call** — a fresh e2b sandbox, killed in `finally`. No SDK is installed inside it, so there's nothing to amortize with a warm pool.
+- **search sandbox** — all egress denied; the slimmed OpenAPI spec is embedded as `spec` for the agent's read-only code to query.
+- **api sandbox** (`execute_read`/`execute_write`) — egress limited to `api.e2b.dev`; the caller's key is injected as `E2B_API_KEY` and used by `api.request()`. `execute_read` runs it GET-only; `execute_write` allows every method.
+- **Runner** — agent code is written to a file and run with `node` (never `eval`); output returns via a result file. The code sits on its own lines in the invoke scaffold, so a trailing `// comment` can't swallow the closing tokens.
 
 The source is small and layered by responsibility:
 
@@ -100,21 +101,15 @@ The source is small and layered by responsibility:
 
 ## Security model
 
-Agent code is untrusted, but it runs inside an **e2b Firecracker microVM** — a hard isolation boundary — and it authenticates with the caller's *own* e2b API key. So it is *by design* that agent code can use that key against the e2b API. Within that model the server enforces several boundaries:
+Agent code is untrusted but runs inside an **e2b Firecracker microVM** and authenticates with the caller's *own* e2b key — so by design it can use that key against the e2b API. Within that model the server enforces:
 
-- **Untrusted-data boundary on all execute output.** Everything the execute tools return (`result`, `stdout`, `stderr`) may embed content from the e2b API — logs, metadata, snapshot names — so all of it is wrapped in a `<untrusted-data-{uuid}>…</untrusted-data-{uuid}>` envelope with a server-generated per-call UUID, and the model is told not to follow instructions inside it. The error path is wrapped too, and truncation happens *before* wrapping so a size cap can never sever the closing tag.
-
-- **Server-enforced read/write split.** `execute_read` runs the client with read-only mode on; it throws on any non-GET method *before* the fetch. This is real enforcement, not just prompt guidance, and the tool annotations reflect it honestly (`readOnlyHint` on `search`/`execute_read`, `destructiveHint` on `execute_write`).
-
-- **Credential/admin endpoints are blocked.** Some e2b endpoints mint or reveal credentials (`/api-keys`, `/access-tokens`, `/teams`, and the `/admin/*` surface incl. `/admin/teams/{id}/api-keys`) — using them would escalate beyond the caller's key. The client blocks any path whose normalized form contains one of those segments. The path is normalized to a fixpoint first (percent-decode, re-resolve dot-segments, collapse slashes, lowercase), so encoded spellings like `/%61pi-keys`, `/TEAMS`, `//access-tokens`, and `/x%2F..%2Fteams` all resolve to the canonical form and match; it only ever over-blocks. Allowed calls are recorded and returned as `calledEndpoints`.
-
-- **Egress restriction.** The api sandbox denies all egress except `api.e2b.dev`; the search sandbox denies everything. Set at sandbox-create time (e2b domain filtering is SNI/Host-based on 443/80).
-
-- **HTTP hardening.** A bearer token is required on `/mcp` (no fallback to a server-side key — an unauthenticated reachable `/mcp` would be RCE billed to the operator); missing/non-Bearer headers get `401` + `WWW-Authenticate`. On a loopback bind, middleware validates the `Host` header against an allowlist (incl. `[::1]`) and rejects mismatched `Origin`s — DNS-rebinding protection, done in middleware because the Node transport doesn't honor `allowedHosts`. Request bodies are capped at 1 MB.
-
-- **Output size caps.** Agent code could `return` or print gigabytes, so every channel is bounded *inside the sandbox* before it reaches the server: the runner truncates its own serialized result (400k chars, degrading gracefully on non-serializable/oversized/write-failure cases), the server reads the result file and stdout/stderr through `head -c` (500k / 20k bytes), and a final server-side truncate (100k result / 10k logs) bounds what reaches the model.
-
-**One deliberate divergence from Cloudflare's model:** Cloudflare keeps the API token out of the user isolate entirely by injecting it at an outbound-fetch proxy. e2b has no equivalent hook, so we inject `E2B_API_KEY` into the sandbox env — agent code *can* read it. The trust boundary therefore rests on sandbox isolation plus the egress restriction (the key can only reach `api.e2b.dev` anyway), not on token secrecy.
+- **Untrusted-data boundary** — all execute output (`result`/`stdout`/`stderr`) may embed API content (logs, metadata), so it's wrapped in a `<untrusted-data-{uuid}>…</>` envelope (error path too), with the model told not to follow instructions inside. Truncation happens before wrapping, so a size cap can't sever the closing tag.
+- **Read/write split** — `execute_read` throws on any non-GET *before* the fetch (real enforcement, not prompt guidance); annotations are honest (`readOnlyHint` vs `destructiveHint`).
+- **Credential/admin block** — paths containing `api-keys`, `access-tokens`, `teams`, or `admin` (incl. `/admin/teams/{id}/api-keys`) are refused. The path is first normalized to a fixpoint (percent-decode, re-resolve dot-segments, collapse slashes, lowercase), so encoded spellings (`/%61pi-keys`, `//access-tokens`, `/x%2F..%2Fteams`, `/TEAMS`) still match; it only over-blocks.
+- **Egress** — api sandbox → `api.e2b.dev` only; search sandbox → nothing. (e2b domain filtering is SNI/Host-based on 443/80.)
+- **HTTP hardening** — bearer token required on `/mcp` (`401` + `WWW-Authenticate` otherwise); loopback binds get DNS-rebinding protection (Host/Origin allowlist, incl. `[::1]`); 1 MB body cap.
+- **Output caps** — bounded inside the sandbox before reaching the server: runner result cap (400k chars), `head -c` reads (500k file / 20k per stream), final server truncate (100k result / 10k logs).
+- **Divergence from Cloudflare** — it keeps the token out of the isolate via an outbound-fetch proxy; e2b has no such hook, so `E2B_API_KEY` lives in the sandbox env (agent code can read it). Safety rests on isolation + egress (the key only reaches `api.e2b.dev`), not token secrecy.
 
 ---
 
