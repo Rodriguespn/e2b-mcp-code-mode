@@ -34,6 +34,7 @@ MCP client ──HTTP (stateless JSON)──▶ express /mcp ──▶ McpServer
 | `src/http.ts` | Express app: stateless streamable-HTTP transport, required bearer auth, Host/Origin validation, `/healthz`. |
 | `src/server.ts` | The MCP surface: the two tools, response formatting, the untrusted-data boundary. |
 | `src/e2b.ts` | All sandbox plumbing: runner construction, the search/execute sandboxes, the per-key host pool, output size caps, the credential-endpoint guard. |
+| `src/log.ts` | pino logger + credential redaction helpers. |
 | `scripts/create-template.ts` | Optional helper to bake a custom template with the SDK preinstalled. |
 
 ### Transport: stateless streamable HTTP
@@ -130,14 +131,26 @@ These come from the SDK's real behavior (and the sibling project's [friction log
    each run, so a long `E2B_EXEC_TIMEOUT_MS` can't let the host expire mid-call
    (which would surface as a `TimeoutError`, losing all output).
 
+## Observability
+
+- **pino** structured logging to stderr (`src/log.ts`), level via `LOG_LEVEL`,
+  `LOG_FORMAT=pretty` for dev. **pino-http** logs one line per request
+  (method/path/status/responseTime/`req.id`; 4xx→warn, 5xx→error, `/healthz`
+  skipped). The request id is threaded into `authInfo.extra.reqId` so per-tool
+  and sandbox-lifecycle logs correlate to the HTTP request. Credentials are
+  never logged — API keys are redacted.
+- **`GET /debug/endpoints`** returns a manifest of routes (method, path, auth,
+  description) plus tool names and a status block. Gated by `MCP_DEBUG_ENDPOINT`
+  (default on).
+
 ## Testing strategy
 
 - `test/server.test.ts` — MCP protocol surface via an in-memory client/server
   pair (tool list, annotations, error shapes). No key.
 - `test/http.test.ts` — the express app over a real ephemeral port: stateless
   JSON shape, bearer-auth gate, non-Bearer rejection, token→handler plumbing,
-  405s, and DNS-rebinding Host/Origin enforcement (driven via `node:http` to
-  forge headers `fetch` won't set). No key.
+  405s, DNS-rebinding Host/Origin enforcement (driven via `node:http` to forge
+  headers `fetch` won't set), and the `/debug/endpoints` manifest. No key.
 - `test/live.test.ts` — end-to-end against real e2b: search, execute, nested
   sandbox creation (proving the egress allowlist covers control plane + envd),
   `CommandExitError` handling, the credential-endpoint guard (incl. encoded

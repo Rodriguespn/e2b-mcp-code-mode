@@ -26,6 +26,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { CommandExitError, Sandbox } from "e2b";
+import { log, redactToken } from "./log.js";
 
 const require_ = createRequire(import.meta.url);
 
@@ -373,8 +374,10 @@ export interface SearchOutcome {
 
 export async function runSearch(code: string, apiKey: string): Promise<SearchOutcome> {
   const runId = randomUUID();
+  const started = performance.now();
   const resultPath = `/tmp/result-${runId}.json`;
   const runnerPath = `${SANDBOX_HOME}/runner-${runId}.cjs`;
+  log.debug({ runId, template: getTemplate() }, "search: creating sandbox");
   const sandbox = await Sandbox.create(getTemplate(), {
     apiKey,
     // Leave headroom over the command budget: creation + file writes eat into
@@ -389,9 +392,19 @@ export async function runSearch(code: string, apiKey: string): Promise<SearchOut
     ]);
     const run = await runNode(sandbox, runnerPath, runId, SEARCH_TIMEOUT_MS);
     const payload = await readPayload(sandbox, resultPath);
+    log.info(
+      { runId, ok: payload.ok, ms: Math.round(performance.now() - started) },
+      "search: completed",
+    );
     return payload.ok
       ? { ok: true, result: payload.result ?? null }
       : { ok: false, error: payload.error ?? "Unknown sandbox error", stderr: run.stderr };
+  } catch (err) {
+    log.error(
+      { runId, err: err instanceof Error ? err.message : String(err) },
+      "search: failed",
+    );
+    throw err;
   } finally {
     await sandbox.kill();
   }
@@ -412,7 +425,10 @@ function scheduleEviction(apiKey: string, entry: Promise<Sandbox>): void {
   const existing = evictionTimers.get(apiKey);
   if (existing) clearTimeout(existing);
   const timer = setTimeout(() => {
-    if (hostPool.get(apiKey) === entry) hostPool.delete(apiKey);
+    if (hostPool.get(apiKey) === entry) {
+      hostPool.delete(apiKey);
+      log.debug({ key: redactToken(apiKey) }, "host: evicted idle pool entry");
+    }
     evictionTimers.delete(apiKey);
   }, hostTtlMs() + 60_000);
   timer.unref?.();
@@ -420,6 +436,8 @@ function scheduleEviction(apiKey: string, entry: Promise<Sandbox>): void {
 }
 
 async function createHost(apiKey: string): Promise<Sandbox> {
+  const started = performance.now();
+  log.info({ template: getTemplate() }, "host: creating sandbox");
   const sandbox = await Sandbox.create(getTemplate(), {
     apiKey,
     timeoutMs: hostTtlMs(),
@@ -435,6 +453,7 @@ async function createHost(apiKey: string): Promise<Sandbox> {
   try {
     // Make the e2b SDK importable from agent code. Skipped when the template
     // already ships it (custom template built via scripts/create-template.ts).
+    log.debug({ sandboxId: sandbox.sandboxId }, "host: ensuring e2b SDK is installed");
     await sandbox.commands.run(
       `test -d node_modules/e2b || npm install --no-audit --no-fund --loglevel=error e2b@${E2B_SDK_VERSION}`,
       { cwd: SANDBOX_HOME, timeoutMs: NPM_INSTALL_TIMEOUT_MS },
@@ -442,8 +461,16 @@ async function createHost(apiKey: string): Promise<Sandbox> {
     // The install may have consumed minutes of the sandbox clock — re-arm it
     // so the first execute call gets its full budget.
     await sandbox.setTimeout(hostTtlMs());
+    log.info(
+      { sandboxId: sandbox.sandboxId, ms: Math.round(performance.now() - started) },
+      "host: ready",
+    );
     return sandbox;
   } catch (err) {
+    log.error(
+      { sandboxId: sandbox.sandboxId, err: err instanceof Error ? err.message : String(err) },
+      "host: creation failed",
+    );
     await sandbox.kill().catch(() => {});
     throw err;
   }
@@ -463,6 +490,7 @@ async function getHost(apiKey: string): Promise<Sandbox> {
       if (await sandbox.isRunning()) {
         await sandbox.setTimeout(hostTtlMs()); // refresh the idle window
         scheduleEviction(apiKey, cached);
+        log.debug({ key: redactToken(apiKey), sandboxId: sandbox.sandboxId }, "host: reused pooled sandbox");
         return sandbox;
       }
     } catch {
@@ -497,6 +525,7 @@ export interface ExecuteOutcome {
 }
 
 export async function runExecute(code: string, apiKey: string): Promise<ExecuteOutcome> {
+  const started = performance.now();
   const sandbox = await getHost(apiKey);
   // Per-call unique paths: concurrent execute calls share the host sandbox.
   const runId = randomUUID();
@@ -510,6 +539,19 @@ export async function runExecute(code: string, apiKey: string): Promise<ExecuteO
   ]);
   const run = await runNode(sandbox, runnerPath, runId, getExecTimeoutMs());
   const payload = await readPayload(sandbox, resultPath);
+
+  log.info(
+    {
+      runId,
+      key: redactToken(apiKey),
+      sandboxId: sandbox.sandboxId,
+      ok: payload.ok,
+      sandboxesCreated: (payload.sandboxesCreated ?? []).length,
+      calledEndpoints: (payload.calledEndpoints ?? []).length,
+      ms: Math.round(performance.now() - started),
+    },
+    "execute: completed",
+  );
 
   // Fire-and-forget cleanup — the host lives on across calls.
   void sandbox.commands
@@ -531,6 +573,7 @@ export async function runExecute(code: string, apiKey: string): Promise<ExecuteO
 /** Kill all pooled host sandboxes. Called on server shutdown. */
 export async function shutdown(): Promise<void> {
   const pending = [...hostPool.values()];
+  if (pending.length) log.info({ count: pending.length }, "shutdown: killing pooled host sandboxes");
   hostPool.clear();
   for (const timer of evictionTimers.values()) clearTimeout(timer);
   evictionTimers.clear();

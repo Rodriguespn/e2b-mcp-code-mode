@@ -125,6 +125,27 @@ describe("streamable HTTP transport", () => {
     const res = await fetch(`${baseUrl}/healthz`);
     expect(res.status).toBe(200);
   });
+
+  it("debug endpoint lists available routes", async () => {
+    const res = await fetch(`${baseUrl}/debug/endpoints`);
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      server: { name: string; version: string };
+      auth: { mode: string };
+      mcpTools: string[];
+      endpoints: Array<{ method: string; path: string; auth: string }>;
+    };
+    expect(json.server.name).toBe("e2b-mcp-code-mode");
+    expect(json.auth.mode).toBe("apikey");
+    expect(json.mcpTools.sort()).toEqual(["e2b_execute_code", "e2b_search_sdk"]);
+    const routes = json.endpoints.map((e) => `${e.method} ${e.path}`);
+    expect(routes).toContain("POST /mcp");
+    expect(routes).toContain("GET /healthz");
+    expect(routes).toContain("GET /debug/endpoints");
+    expect(json.endpoints.find((e) => e.method === "POST" && e.path === "/mcp")?.auth).toMatch(
+      /e2b API key/i,
+    );
+  });
 });
 
 describe("DNS-rebinding protection", () => {

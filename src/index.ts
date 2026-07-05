@@ -6,6 +6,7 @@
 
 import { shutdown } from "./e2b.js";
 import { createApp } from "./http.js";
+import { log } from "./log.js";
 
 // Load .env if present (E2B_TEMPLATE, PORT, ...). Node >= 20.12.
 try {
@@ -43,5 +44,5 @@ const allowedHosts = isLoopback ? loopbackNames : undefined;
 const allowedOrigins = isLoopback ? loopbackNames.map((h) => `http://${h}`) : undefined;
 
 createApp({ allowedHosts, allowedOrigins }).listen(port, host, () => {
-  console.error(`e2b-mcp-code-mode: streamable HTTP on http://${host}:${port}/mcp`);
+  log.info({ url: `http://${host}:${port}/mcp` }, "e2b-mcp-code-mode: streamable HTTP listening");
 });

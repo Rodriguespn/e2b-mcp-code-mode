@@ -95,6 +95,26 @@ All optional except the caller's bearer token.
 | `E2B_TEMPLATE` | `base` | e2b template sandboxes boot from (must have Node + npm, be secure-mode compatible) |
 | `E2B_EXEC_TIMEOUT_MS` | `120000` | Per-call budget for agent code; the host sandbox TTL clamps above it |
 | `E2B_API_KEY` | — | Only used by local tooling/tests; HTTP callers send it as the bearer token |
+| `LOG_LEVEL` | `info` | `trace`/`debug`/`info`/`warn`/`error`/`fatal`/`silent` |
+| `LOG_FORMAT` | `json` | `json` (structured) or `pretty` (dev) |
+| `MCP_DEBUG_ENDPOINT` | `true` | Set `false` to disable `GET /debug/endpoints` |
+
+## Observability
+
+- **Structured logs** via [pino](https://getpino.io) to stderr: one line per HTTP
+  request (method, path, status, `responseTime`, `req.id`; 4xx→warn, 5xx→error)
+  plus lifecycle events — host-sandbox create/reuse/evict/kill and per-tool
+  `invoked`/`completed` lines carrying the `reqId`, redacted key, duration, and
+  `sandboxesCreated`/`calledEndpoints` counts. Use `LOG_FORMAT=pretty` locally,
+  `json` in production. Credentials are never logged (API keys are redacted).
+- **`GET /debug/endpoints`** — a no-auth JSON listing of every route (method,
+  path, auth, description), the MCP tool names, and a small status block
+  (version, pid, uptime, log level). No secrets. Disable with
+  `MCP_DEBUG_ENDPOINT=false`.
+
+  ```bash
+  curl -s localhost:3000/debug/endpoints | jq
+  ```
 
 ### Faster cold starts (optional custom template)
 

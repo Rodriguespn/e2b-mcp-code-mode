@@ -22,14 +22,27 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { ExecuteOutcome, SearchOutcome } from "./e2b.js";
 import { resolveApiKey, runExecute, runSearch } from "./e2b.js";
+import { log, redactToken } from "./log.js";
 
 const MAX_RESULT_CHARS = 100_000;
 const MAX_LOG_CHARS = 10_000;
+
+/** The MCP tools this server exposes (for observability / the debug endpoint). */
+export const TOOL_NAMES = ["e2b_search_sdk", "e2b_execute_code"] as const;
 
 // The bearer token (surfaced via authInfo by the HTTP transport) is the
 // caller's e2b API key.
 function apiKeyFrom(extra: RequestHandlerExtra<never, never>): string {
   return resolveApiKey(extra.authInfo?.token);
+}
+
+// Request-scoped fields for tool logs: the reqId set by pino-http (threaded via
+// authInfo.extra) and the redacted caller key.
+function logCtx(extra: RequestHandlerExtra<never, never>): Record<string, unknown> {
+  return {
+    reqId: extra.authInfo?.extra?.reqId,
+    key: redactToken(extra.authInfo?.token),
+  };
 }
 
 function truncate(text: string, max: number): string {
@@ -116,6 +129,7 @@ export function createServer(): McpServer {
       },
     },
     async ({ code }, extra): Promise<CallToolResult> => {
+      log.info({ ...logCtx(extra), tool: "e2b_search_sdk", codeLen: code.length }, "tool: invoked");
       try {
         const outcome = await runSearch(code, apiKeyFrom(extra));
         if (!outcome.ok) {
@@ -130,6 +144,10 @@ export function createServer(): McpServer {
           ],
         };
       } catch (err) {
+        log.error(
+          { ...logCtx(extra), tool: "e2b_search_sdk", err: err instanceof Error ? err.message : String(err) },
+          "tool: errored",
+        );
         return errorResult(err);
       }
     },
@@ -183,6 +201,7 @@ export function createServer(): McpServer {
       },
     },
     async ({ code }, extra): Promise<CallToolResult> => {
+      log.info({ ...logCtx(extra), tool: "e2b_execute_code", codeLen: code.length }, "tool: invoked");
       try {
         const outcome = await runExecute(code, apiKeyFrom(extra));
         return {
@@ -190,6 +209,10 @@ export function createServer(): McpServer {
           ...(outcome.ok ? {} : { isError: true }),
         };
       } catch (err) {
+        log.error(
+          { ...logCtx(extra), tool: "e2b_execute_code", err: err instanceof Error ? err.message : String(err) },
+          "tool: errored",
+        );
         return errorResult(err);
       }
     },

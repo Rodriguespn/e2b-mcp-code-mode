@@ -24,7 +24,9 @@ function loadEnvFile(path: string): Record<string, string> {
 
 export default defineConfig({
   test: {
-    env: loadEnvFile(resolve(__dirname, ".env")),
+    // Silence request/lifecycle logs during tests (override by exporting
+    // LOG_LEVEL before running vitest).
+    env: { LOG_LEVEL: process.env.LOG_LEVEL ?? "silent", ...loadEnvFile(resolve(__dirname, ".env")) },
     // Generous: host-sandbox cold start includes an npm install of the SDK,
     // and the nested-sandbox test boots a second sandbox on top.
     testTimeout: 240_000,
