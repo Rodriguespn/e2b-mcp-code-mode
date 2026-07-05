@@ -97,7 +97,7 @@ The source is small and layered by responsibility:
 | `src/spec.ts` | Fetches, `$ref`-resolves, slims, and caches the e2b OpenAPI spec for `search`. |
 | `src/log.ts` | pino logger + credential redaction. |
 
-### Security notes
+#### Security notes
 
 Agent code is untrusted but runs inside an e2b Firecracker microVM and authenticates with the caller's *own* e2b key — so by design it can use that key against the e2b API. Beyond the sandbox isolation, per-tool egress, and read/write split above:
 
