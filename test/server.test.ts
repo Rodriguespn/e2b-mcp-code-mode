@@ -31,23 +31,26 @@ describe("MCP protocol", () => {
     expect(client.getServerVersion()?.name).toBe("e2b-mcp-code-mode");
   });
 
-  it("tools/list returns exactly e2b_search_sdk and e2b_execute_code", async () => {
+  it("tools/list returns exactly search, execute_read, execute_write", async () => {
     const { tools } = await client.listTools();
     expect((tools as ToolInfo[]).map((t) => t.name).sort()).toEqual([
-      "e2b_execute_code",
-      "e2b_search_sdk",
+      "execute_read",
+      "execute_write",
+      "search",
     ]);
   });
 
-  it("e2b_search_sdk is annotated readOnlyHint: true", async () => {
+  it("search and execute_read are annotated read-only", async () => {
     const { tools } = await client.listTools();
-    const tool = (tools as ToolInfo[]).find((t) => t.name === "e2b_search_sdk");
-    expect(tool?.annotations?.readOnlyHint).toBe(true);
+    const byName = (n: string) => (tools as ToolInfo[]).find((t) => t.name === n);
+    expect(byName("search")?.annotations?.readOnlyHint).toBe(true);
+    expect(byName("execute_read")?.annotations?.readOnlyHint).toBe(true);
+    expect(byName("execute_read")?.annotations?.destructiveHint).toBe(false);
   });
 
-  it("e2b_execute_code is annotated destructiveHint: true", async () => {
+  it("execute_write is annotated destructive", async () => {
     const { tools } = await client.listTools();
-    const tool = (tools as ToolInfo[]).find((t) => t.name === "e2b_execute_code");
+    const tool = (tools as ToolInfo[]).find((t) => t.name === "execute_write");
     expect(tool?.annotations?.destructiveHint).toBe(true);
     expect(tool?.annotations?.readOnlyHint).toBe(false);
   });
@@ -56,8 +59,8 @@ describe("MCP protocol", () => {
     "execute without any API key returns a clear tool error",
     async () => {
       const res = await client.callTool({
-        name: "e2b_execute_code",
-        arguments: { code: "return 1" },
+        name: "execute_read",
+        arguments: { code: "async () => 1" },
       });
       expect(res.isError).toBe(true);
       const text = (res.content as Array<{ text: string }>)[0].text;

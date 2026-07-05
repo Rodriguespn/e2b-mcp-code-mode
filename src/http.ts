@@ -2,9 +2,7 @@
  * Streamable HTTP transport, stateless JSON mode (the mcp-builder recommended
  * shape for remote servers): no session IDs, no SSE — every POST /mcp gets a
  * fresh server + transport pair and a plain application/json response, so the
- * server scales horizontally with zero shared protocol state. (The host
- * sandbox pool is a per-process performance cache, not protocol state — a
- * request landing on a cold process just pays one sandbox cold start.)
+ * server scales horizontally with zero shared protocol state.
  *
  * Auth: a bearer token — the caller's e2b API key — is REQUIRED on /mcp.
  * There is deliberately no fallback to a server-side key for HTTP callers:
@@ -12,7 +10,7 @@
  * billed to the operator.
  *
  * Observability: pino-http logs every request; lifecycle events are logged in
- * src/e2b.ts and src/server.ts; GET /debug/endpoints lists the live routes.
+ * src/sandbox.ts and src/server.ts; GET /debug/endpoints lists the live routes.
  */
 
 import { createRequire } from "node:module";

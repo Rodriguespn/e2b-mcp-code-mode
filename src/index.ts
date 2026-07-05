@@ -4,7 +4,6 @@
  * bound to 127.0.0.1 unless HOST says otherwise. Diagnostics go to stderr.
  */
 
-import { shutdown } from "./e2b.js";
 import { createApp } from "./http.js";
 import { log } from "./log.js";
 
@@ -14,17 +13,6 @@ try {
 } catch {
   // no .env — fine
 }
-
-let exiting = false;
-async function exit(code: number): Promise<void> {
-  if (exiting) return;
-  exiting = true;
-  await shutdown(); // kill pooled host sandboxes — e2b has no auto-dispose
-  process.exit(code);
-}
-
-process.on("SIGINT", () => void exit(0));
-process.on("SIGTERM", () => void exit(0));
 
 const port = Number(process.env.PORT) || 3000;
 const host = process.env.HOST ?? "127.0.0.1";

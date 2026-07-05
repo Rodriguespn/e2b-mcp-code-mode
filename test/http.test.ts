@@ -75,8 +75,9 @@ describe("streamable HTTP transport", () => {
     expect(res.status).toBe(200);
     const json = (await res.json()) as { result: { tools: Array<{ name: string }> } };
     expect(json.result.tools.map((t) => t.name).sort()).toEqual([
-      "e2b_execute_code",
-      "e2b_search_sdk",
+      "execute_read",
+      "execute_write",
+      "search",
     ]);
   });
 
@@ -100,7 +101,7 @@ describe("streamable HTTP transport", () => {
       jsonrpc: "2.0",
       id: 2,
       method: "tools/call",
-      params: { name: "e2b_execute_code", arguments: { code: "return 1" } },
+      params: { name: "execute_read", arguments: { code: "async () => 1" } },
     });
     expect(res.status).toBe(200);
     const json = (await res.json()) as {
@@ -137,7 +138,7 @@ describe("streamable HTTP transport", () => {
     };
     expect(json.server.name).toBe("e2b-mcp-code-mode");
     expect(json.auth.mode).toBe("apikey");
-    expect(json.mcpTools.sort()).toEqual(["e2b_execute_code", "e2b_search_sdk"]);
+    expect(json.mcpTools.sort()).toEqual(["execute_read", "execute_write", "search"]);
     const routes = json.endpoints.map((e) => `${e.method} ${e.path}`);
     expect(routes).toContain("POST /mcp");
     expect(routes).toContain("GET /healthz");

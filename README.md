@@ -1,8 +1,8 @@
 # e2b MCP Code Mode
 
-A [Model Context Protocol](https://modelcontextprotocol.io) server that gives an agent **two tools instead of dozens** for driving [e2b](https://e2b.dev): the agent writes JavaScript, and that JavaScript runs **inside an e2b sandbox** with the e2b SDK available — so the agent composes whole workflows (create sandboxes, run commands, move files, manage templates) in a single call rather than round-tripping one typed tool per API operation.
+A [Model Context Protocol](https://modelcontextprotocol.io) server that gives an agent **three tools instead of dozens** for driving the [e2b](https://e2b.dev) REST API: the agent writes JavaScript, and that JavaScript runs **inside an e2b sandbox** where it calls the e2b API through a thin `api.request()` HTTP client — composing whole workflows (loop, filter, chain calls) in one shot instead of round-tripping one typed tool per API operation.
 
-This is the **[Code Mode](https://developers.cloudflare.com/agents/tools/codemode/)** pattern: LLMs are better at writing code that calls an API than at emitting a long series of individual tool calls, and keeping intermediate data inside the  sandbox keeps it out of the model's context. Here the twist is that the sandbox we execute in is *itself* an e2b sandbox — e2b is both the tool being driven and the execution substrate.
+This mirrors Cloudflare's **[Code Mode](https://blog.cloudflare.com/code-mode-mcp/)** pattern: LLMs are better at writing code that calls an API than at emitting a long series of individual tool calls, and keeping intermediate data inside the sandbox keeps it out of the model's context. The agent discovers endpoints by querying the e2b OpenAPI `spec` (the `search` tool), then calls them with `api.request()` — split into `execute_read` (GET only) and `execute_write` (state-changing).
 
 ---
 
@@ -58,29 +58,30 @@ cp .env.example .env
 
 ### 5. Try it
 
-Call `e2b_execute_code` with:
+Call `execute_read` with an async arrow function:
 
 ```js
-const sbx = await Sandbox.create('base', { timeoutMs: 60_000 })
-try {
-  const res = await sbx.commands.run('node --version')
-  return { node: res.stdout.trim() }
-} finally {
-  await sbx.kill()
+async () => {
+  const res = await api.request({ method: 'GET', path: '/sandboxes' })
+  return { status: res.status, running: res.data.length }
 }
 ```
 
-You get back `{ "node": "v20.9.0" }` — produced by code the agent wrote, run in a sandbox, driving a *second* sandbox.
+You get back e.g. `{ "status": 200, "running": 2 }` — produced by code the agent wrote, run in a sandbox that can reach only the e2b API.
 
 ---
 
-## The two tools
+## The three tools
 
-| Tool | Purpose | In scope inside your code |
-| --- | --- | --- |
-| `e2b_search_sdk` | Explore the e2b SDK's TypeScript API by writing JS against its `.d.ts`. Network-isolated. | `dts` (the SDK declaration file as a string) | | `e2b_execute_code` | Run JS that drives the e2b SDK. | `Sandbox`, `e2b` (full module), `require`, Node built-ins, `E2B_API_KEY` env |
+Each takes a single `code` string — an **async arrow function that returns a value**. `console.log` output comes back separately as `stdout`.
 
-Both take a single `code` string and must `return` a JSON-serializable value. `console.log` output comes back separately as `stdout`. Use `e2b_search_sdk` first when unsure of a method or option name — it reads the exact SDK version `e2b_execute_code` runs against.
+| Tool | Purpose | In scope | Annotation |
+| --- | --- | --- | --- |
+| `search` | Query the e2b OpenAPI `spec` (all `$ref`s resolved) to find endpoints. Network-isolated. | `spec` | read-only |
+| `execute_read` | Call the e2b API via `api.request()` — **GET only**. | `api` | read-only |
+| `execute_write` | Call the e2b API via `api.request()` — any method (POST/PUT/PATCH/DELETE). | `api` | destructive |
+
+Use `search` first to find the path and shape of an endpoint, then call it with `execute_read`/`execute_write`. `api.request({ method, path, query?, body?, contentType?, rawBody? })` returns `{ status, ok, data }`.
 
 ---
 
@@ -92,8 +93,9 @@ All optional except the caller's bearer token.
 | --- | --- | --- |
 | `PORT` | `3000` | HTTP listen port |
 | `HOST` | `127.0.0.1` | Bind address (loopback enables DNS-rebinding protection) |
-| `E2B_TEMPLATE` | `base` | e2b template sandboxes boot from (must have Node + npm, be secure-mode compatible) |
-| `E2B_EXEC_TIMEOUT_MS` | `120000` | Per-call budget for agent code; the host sandbox TTL clamps above it |
+| `E2B_TEMPLATE` | `base` | e2b template sandboxes boot from (needs Node with global `fetch`; secure-mode compatible) |
+| `E2B_EXEC_TIMEOUT_MS` | `120000` | Per-call budget for the agent's code |
+| `E2B_OPENAPI_URL` | e2b infra spec | Override the OpenAPI spec URL the `search` tool loads |
 | `E2B_API_KEY` | — | Only used by local tooling/tests; HTTP callers send it as the bearer token |
 | `LOG_LEVEL` | `info` | `trace`/`debug`/`info`/`warn`/`error`/`fatal`/`silent` |
 | `LOG_FORMAT` | `json` | `json` (structured) or `pretty` (dev) |
@@ -103,10 +105,9 @@ All optional except the caller's bearer token.
 
 - **Structured logs** via [pino](https://getpino.io) to stderr: one line per HTTP
   request (method, path, status, `responseTime`, `req.id`; 4xx→warn, 5xx→error)
-  plus lifecycle events — host-sandbox create/reuse/evict/kill and per-tool
-  `invoked`/`completed` lines carrying the `reqId`, redacted key, duration, and
-  `sandboxesCreated`/`calledEndpoints` counts. Use `LOG_FORMAT=pretty` locally,
-  `json` in production. Credentials are never logged (API keys are redacted).
+  plus per-call lifecycle lines — `search`/`execute: completed` with the `reqId`,
+  redacted key, duration, and `calledEndpoints` count. Use `LOG_FORMAT=pretty`
+  locally, `json` in production. Credentials are never logged (keys are redacted).
 - **`GET /debug/endpoints`** — a no-auth JSON listing of every route (method,
   path, auth, description), the MCP tool names, and a small status block
   (version, pid, uptime, log level). No secrets. Disable with
@@ -115,16 +116,6 @@ All optional except the caller's bearer token.
   ```bash
   curl -s localhost:3000/debug/endpoints | jq
   ```
-
-### Faster cold starts (optional custom template)
-
-On first use per key, the server `npm install`s the e2b SDK into a reused "host" sandbox (~10–15 s once). To skip it, bake a template with Node + the SDK preinstalled:
-
-```bash
-pnpm template   # writes e2b.Dockerfile and prints the CLI commands
-```
-
-Then set `E2B_TEMPLATE=e2b-code-mode-host`.
 
 ---
 
